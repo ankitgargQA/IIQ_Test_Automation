@@ -1,0 +1,44 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!DOCTYPE Workflow PUBLIC "sailpoint.dtd" "sailpoint.dtd">
+<Workflow created="1796734179031" id="ac140a04a254162a81a255b3d6d70192" libraries="Identity" name="Run Task Via API" type="Standard">
+  <Variable input="true" name="taskName"/>
+  <!-- [NEW - FRAMEWORK] Expose the launched task result ID to the workflow caller. -->
+  <Variable name="taskResultId" output="true"/>
+  <Step icon="Start" name="Start">
+    <Transition to="Run Task"/>
+  </Step>
+  <Step name="Run Task" resultVariable="taskResultId">
+    <Script>
+      <Source><![CDATA[
+        // [FRIEND - ADAPTED] Keep the same TaskManager-based launch approach.
+        import sailpoint.api.TaskManager;
+        import sailpoint.object.TaskDefinition;
+        import sailpoint.object.TaskResult;
+        import java.util.HashMap;
+        import java.util.Map;
+
+        if (taskName == null || taskName.trim().length() == 0) {
+          throw new Exception("taskName is required");
+        }
+
+        // [NEW - FRAMEWORK] Resolve the task definition and capture its result ID.
+        TaskDefinition taskDef = context.getObjectByName(TaskDefinition.class, taskName);
+        if (taskDef == null) {
+          throw new Exception("Task not found: " + taskName);
+        }
+
+        TaskManager tm = new TaskManager(context);
+        Map arguments = new HashMap();
+        TaskResult result = tm.runWithResult(taskDef, arguments);
+        if (result == null || result.getId() == null) {
+          throw new Exception("No TaskResult ID returned for: " + taskName);
+        }
+
+        // [NEW - FRAMEWORK] Step resultVariable copies this return value to taskResultId.
+        return result.getId();
+      ]]></Source>
+    </Script>
+    <Transition to="end"/>
+  </Step>
+  <Step icon="Stop" name="end"/>
+</Workflow>

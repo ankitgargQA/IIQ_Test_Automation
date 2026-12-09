@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+portal.db
+logs/*
+reports/*
+!logs/.gitkeep
+!reports/.gitkeep
+.env
+.auth/
+node_modules/
+test-results/

@@ -1,0 +1,273 @@
+{% extends 'base.html' %}
+
+{% block page_title %}
+Execution #{{ execution.id }}
+{% endblock %}
+
+{% block page_subtitle %}
+{{ execution.environment_name }} · {{ execution.base_url }}
+{% endblock %}
+
+
+{% block content %}
+
+<!-- ================================================== -->
+<!-- Execution Summary -->
+<!-- ================================================== -->
+
+<div class="row g-3 mb-4">
+
+    <!-- Execution Status -->
+    <div class="col-md-3">
+        <div class="metric-card">
+            <div>
+                <span>Status</span>
+
+                <strong
+                    id="runStatus"
+                    class="text-{{ execution.status|status_class }}"
+                >
+                    {{ execution.status }}
+                </strong>
+            </div>
+        </div>
+    </div>
+
+    <!-- Execution Duration -->
+    <div class="col-md-3">
+        <div class="metric-card">
+            <div>
+                <span>Duration</span>
+
+                <strong id="runDuration">
+                    {{ execution.duration_seconds or '—' }}
+                    {% if execution.duration_seconds %}s{% endif %}
+                </strong>
+            </div>
+        </div>
+    </div>
+
+    <!-- Playwright Command -->
+    <div class="col-md-6">
+        <div class="metric-card">
+            <div>
+                <span>Command</span>
+
+                <code class="command">
+                    {{ execution.command or 'Preparing execution…' }}
+                </code>
+            </div>
+        </div>
+    </div>
+
+</div>
+
+
+<!-- ================================================== -->
+<!-- Selected Test Cases and Customized Report -->
+<!-- ================================================== -->
+
+<div class="panel mb-4">
+
+    <div class="panel-head">
+
+        <div>
+            <h3>Selected tests</h3>
+            <p>Execution-level status</p>
+        </div>
+
+        {% if report_available %}
+
+        <a
+            class="btn btn-primary"
+            target="_blank"
+            rel="noopener noreferrer"
+            href="{{ url_for('report_file', execution_id=execution.id, filename='index.html') }}"
+        >
+            <i class="bi bi-box-arrow-up-right"></i>
+            Open Customized Report
+        </a>
+
+        {% endif %}
+
+    </div>
+
+    <div id="liveSelectedTests" class="d-flex flex-wrap gap-2">
+
+        {% for i in items %}
+
+        <span class="chip">
+            {{ i.tc_id }} · {{ i.status }}
+        </span>
+
+        {% endfor %}
+
+    </div>
+
+</div>
+
+
+<!-- ================================================== -->
+<nav class="d-flex gap-2 align-items-center flex-wrap mb-3" aria-label="Selected tests pages"><span class="small">{{ total_items }} tests · Page {{ page }} of {{ pages }}</span><a class="btn btn-sm btn-outline-primary {% if page<=1 %}disabled{% endif %}" href="{{ url_for('execution_detail',execution_id=execution.id,page=page-1) }}">Previous</a><a class="btn btn-sm btn-outline-primary {% if page>=pages %}disabled{% endif %}" href="{{ url_for('execution_detail',execution_id=execution.id,page=page+1) }}">Next</a></nav>
+<!-- Live Execution Logs -->
+<!-- ================================================== -->
+
+<div class="panel">
+
+    <div class="panel-head">
+
+        <div>
+            <h3>Live execution log</h3>
+
+            <p>
+                Automatically refreshes every 3 seconds
+            </p>
+        </div>
+                <div class="d-flex align-items-center gap-2">
+            <span id="logRefreshIndicator" class="text-muted">
+                Waiting for logs...
+            </span>
+        </div>
+    </div>
+
+    <pre
+        id="executionLogs"
+        class="p-3 rounded bg-dark text-light"
+        style="max-height:500px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;"
+        aria-live="off"
+    >{{ log_text }}</pre>
+</div>
+
+<script>
+(() => {
+    const executionId = Number("{{ execution.id }}");
+
+    const logElement = document.getElementById("executionLogs");
+    const indicator = document.getElementById("logRefreshIndicator");
+    const statusElement = document.getElementById("runStatus");
+    const durationElement = document.getElementById("runDuration");
+
+    let refreshing = false;
+    let refreshTimer = null;
+
+    async function refreshExecution() {
+        if (refreshing) return;
+        refreshing = true;
+
+        try {
+            const [logsResponse, statusResponse] = await Promise.all([
+                fetch(`/api/executions/${executionId}/logs`, {
+                    cache: "no-store"
+                }),
+                fetch(`/api/executions/${executionId}/status`, {
+                    cache: "no-store"
+                })
+            ]);
+
+            if (!logsResponse.ok || !statusResponse.ok) {
+                throw new Error("Unable to retrieve execution details");
+            }
+
+            const logsData = await logsResponse.json();
+            const statusData = await statusResponse.json();
+
+            const newLogs = logsData.logs || "";
+
+            if (logElement.textContent !== newLogs) {
+                const nearBottom =
+                    logElement.scrollHeight -
+                    logElement.scrollTop -
+                    logElement.clientHeight < 50;
+
+                logElement.textContent = newLogs;
+
+                if (nearBottom) {
+                    logElement.scrollTop = logElement.scrollHeight;
+                }
+            }
+
+            statusElement.textContent = statusData.status || "Unknown";
+
+            statusElement.classList.remove(
+                "text-success",
+                "text-danger",
+                "text-warning",
+                "text-info",
+                "text-secondary"
+            );
+
+            const status = (statusData.status || "").toLowerCase();
+
+            if (status === "passed") {
+                statusElement.classList.add("text-success");
+            } else if (status === "failed") {
+                statusElement.classList.add("text-danger");
+            } else if (status === "running") {
+                statusElement.classList.add("text-info");
+            } else {
+                statusElement.classList.add("text-secondary");
+            }
+
+            if (statusData.duration_seconds != null) {
+                durationElement.textContent =
+                    `${statusData.duration_seconds}s`;
+            }
+
+            if (["passed", "failed", "cancelled", "canceled"].includes(status)) {
+    indicator.textContent = `Execution ${status} - Logs finalized`;
+
+    if (refreshTimer !== null) {
+        clearInterval(refreshTimer);
+        refreshTimer = null;
+    }
+} else {
+    indicator.textContent =
+        `Updated: ${new Date().toLocaleTimeString()}`;
+}
+
+        } catch (error) {
+            console.error("Execution refresh failed:", error);
+            indicator.textContent = "Refresh failed. Retrying...";
+        } finally {
+            refreshing = false;
+        }
+    }
+
+    refreshTimer = setInterval(refreshExecution, 3000);
+refreshExecution();
+})();
+</script>
+
+
+<script>/* live-selected-tests */
+(() => {
+ const container=document.getElementById('liveSelectedTests');
+ if(!container) return;
+ const runId={{ execution.id|tojson }};
+ const endpoint={{ url_for('execution_items_live_api',execution_id=execution.id)|tojson }};
+ const chips=Array.from(container.querySelectorAll('.chip'));
+ const ids=chips.map(c=>c.textContent.split('·')[0].trim());
+ const note=document.createElement('small');note.className='d-block text-secondary mt-2';
+ note.textContent='Run status refreshes automatically. Individual test results require a per-test reporter.';
+ container.insertAdjacentElement('afterend',note);
+ let busy=false,completed=false;
+ async function refresh(){
+  if(busy||completed||document.hidden)return;busy=true;
+  try{
+   const r=await fetch(endpoint,{cache:'no-store',credentials:'same-origin'});
+   if(!r.ok)throw Error('HTTP '+r.status);
+   const data=await r.json();const byId=new Map((data.items||[]).map(i=>[i.tc_id,i.status]));
+   chips.forEach((chip,i)=>{const status=byId.get(ids[i]);if(status){chip.textContent=ids[i]+' · '+status;chip.title='Stored status: '+status;}});
+   const statusEl=document.getElementById('runStatus');
+   if(statusEl&&data.run_status)statusEl.textContent=data.run_status;
+   if(['Passed','Failed','Cancelled'].includes(data.run_status)){
+    completed=true;
+    // Refresh once after completion to update duration, report link, and pagination.
+    // Final status is already displayed; do not reload the page.
+   }
+  }catch(e){console.warn('Live selected-test refresh:',e)}finally{busy=false}
+ }
+ window.setInterval(refresh,3000);refresh();
+})();
+</script>
+{% endblock %}

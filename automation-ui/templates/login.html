@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in | SailPoint Automation Control Center</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='login-theme.css') }}">
+</head>
+<body class="login-page">
+  <main class="login-layout">
+    <section class="login-intro" aria-labelledby="product-title">
+      <div class="brand-line"><span class="brand-rule"></span><span>SailPoint <strong>Test Automation</strong></span></div>
+      <h1 id="product-title">Automation<br><span>Control Centre</span></h1>
+      <p class="intro-copy">Execute, Monitor and Analyse<br>SailPoint Test Automation with Ease.</p>
+      <div class="feature-grid" aria-label="Platform features">
+        <div class="feature"><span class="feature-icon">↗</span><span>Run Tests<br>Effortlessly</span></div>
+        <div class="feature"><span class="feature-icon">▥</span><span>Track Progress<br>in Real-Time</span></div>
+        <div class="feature"><span class="feature-icon">✓</span><span>Ensure Quality<br>with Confidence</span></div>
+      </div>
+      <div class="art-scene" aria-hidden="true">
+        <div class="art-glow"></div>
+        <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+        <div class="device"><div class="device-screen"><span class="check-bubble">✓</span><div class="device-lines"><i></i><i></i><i></i></div></div><div class="device-base"></div></div>
+        <div class="floating-card checks"><span>✓ <i></i></span><span>✓ <i></i></span><span>✓ <i></i></span></div>
+        <div class="floating-card chart"><b></b><b></b><b></b><b></b><b></b></div>
+      </div>
+    </section>
+    <section class="login-side" aria-label="Account sign in"><div class="corner-dots dots-top" aria-hidden="true"></div><div class="corner-dots dots-bottom" aria-hidden="true"></div>
+      <div class="login-card">
+        <div class="shield" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><path d="M32 6 52 14v15c0 15-9 24-20 29C21 53 12 44 12 29V14L32 6Z" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/><path d="m22 32 7 7 14-16" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <h2>Welcome Back!</h2>
+        <p class="card-subtitle">Sign in to access the Automation Control Centre</p>
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% for category, message in messages %}
+            <div class="login-alert" role="alert">{{ message }}</div>
+          {% endfor %}
+        {% endwith %}
+        <form method="post" action="{{ url_for('login') }}" id="loginForm">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label class="sr-only" for="username">Username</label>
+          <div class="input-wrap"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2Z"/></svg><input id="username" name="username" type="text" placeholder="Username" autocomplete="username" maxlength="40" required autofocus></div>
+          <label class="sr-only" for="password">Password</label>
+          <div class="input-wrap"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg><input id="password" name="password" type="password" placeholder="Password" autocomplete="current-password" required><button class="eye-button" type="button" id="togglePassword" aria-label="Show password" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6Z"/><circle cx="12" cy="12" r="2.5"/></svg></button></div>
+          <p class="login-hint">Use the account provided by your portal administrator.</p>
+          <button class="sign-in" type="submit"><span>Sign In</span><span aria-hidden="true">→</span></button>
+        </form>
+        <div class="support"><span class="support-icon" aria-hidden="true">◉</span> Need Help? <span>Contact your portal administrator</span></div>
+      </div>
+      <p class="login-footer">Automation Control Center · Internal use</p>
+    </section>
+  </main>
+  <script>
+    (() => {
+      const button = document.getElementById('togglePassword');
+      const input = document.getElementById('password');
+      button.addEventListener('click', () => {
+        const showing = input.type === 'password';
+        input.type = showing ? 'text' : 'password';
+        button.setAttribute('aria-label', showing ? 'Hide password' : 'Show password');
+        button.setAttribute('aria-pressed', String(showing));
+      });
+    })();
+  </script>
+</body>
+</html>
