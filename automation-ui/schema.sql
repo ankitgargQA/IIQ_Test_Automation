@@ -27,6 +27,24 @@ CREATE TABLE IF NOT EXISTS test_cases (
   imported_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS environment_test_cases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  environment_id INTEGER NOT NULL,
+  tc_id TEXT NOT NULL,
+  category TEXT,
+  scenario TEXT,
+  dataset_ref TEXT,
+  priority TEXT,
+  test_type TEXT,
+  actors TEXT,
+  tags TEXT,
+  excel_status TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  imported_at TEXT NOT NULL,
+  UNIQUE(environment_id, tc_id),
+  FOREIGN KEY(environment_id) REFERENCES environments(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS executions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   environment_id INTEGER NOT NULL,
@@ -39,6 +57,7 @@ CREATE TABLE IF NOT EXISTS executions (
   exit_code INTEGER,
   log_path TEXT,
   report_path TEXT,
+  workbook_path TEXT,
   requested_by TEXT DEFAULT 'Local user',
   FOREIGN KEY(environment_id) REFERENCES environments(id)
 );

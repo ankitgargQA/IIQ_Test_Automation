@@ -1,0 +1,105 @@
+{% extends 'base.html' %}
+{% block page_title %}Edit test data{% endblock %}
+{% block page_subtitle %}Edit existing workbook cells for the selected Playwright environment{% endblock %}
+{% block content %}
+<div class="panel mb-3">
+  <div class="panel-head">
+    <div>
+      <h3>Workbook selection</h3>
+      <p>{{ workbook_name }} · Changes are applied only to the selected worksheet. The editor always opens the environment-configured workbook.</p>
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('tests', environment_id=environment.id) }}">Back to test execution</a>
+  </div>
+  <form class="row g-3 align-items-end" method="get" action="{{ url_for('edit_test_data') }}">
+    <div class="col-md-5">
+      <label class="form-label" for="environmentSelect">Environment</label>
+      <select class="form-select" id="environmentSelect" name="environment_id" onchange="this.form.submit()">
+        {% for e in environments %}
+        <option value="{{ e.id }}" {% if environment.id == e.id %}selected{% endif %}>{{ e.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-5">
+      <label class="form-label" for="sheetSelect">Worksheet</label>
+      <select class="form-select" id="sheetSelect" name="sheet">
+        {% for sheet in sheet_names %}
+        <option value="{{ sheet }}" {% if sheet_name == sheet %}selected{% endif %}>{{ sheet }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-2"><button class="btn btn-outline-primary w-100">Open worksheet</button></div>
+  </form>
+</div>
+
+<form id="workbookEditor" method="post" action="{{ url_for('save_test_data') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="environment_id" value="{{ environment.id }}">
+  <input type="hidden" name="sheet_name" value="{{ sheet_name }}">
+  <input type="hidden" id="sheetData" name="sheet_data">
+  <div class="panel">
+    <div class="panel-head">
+      <div>
+        <h3>{{ sheet_name }}</h3>
+        <p>{{ rows|length }} rows · {{ rows[0]|length if rows else 0 }} columns · Existing cells only</p>
+      </div>
+      <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#saveChoice">
+        <i class="bi bi-save"></i> Save changes
+      </button>
+    </div>
+    <div class="table-responsive workbook-table">
+      <table class="table table-bordered align-middle">
+        <tbody>
+          {% for row in rows %}
+          {% set row_index = loop.index0 %}
+          <tr>
+            {% for value in row %}
+            <td><textarea class="form-control workbook-cell" rows="1" data-row="{{ row_index }}" data-column="{{ loop.index0 }}" aria-label="Row {{ row_index + 1 }}, column {{ loop.index }}">{{ value }}</textarea></td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="form-text mb-0">Use the first row for column headers. Adding or removing rows, columns, or worksheets is not supported.</p>
+  </div>
+
+  <div class="modal fade" id="saveChoice" tabindex="-1" aria-labelledby="saveChoiceTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 class="modal-title fs-5" id="saveChoiceTitle">Choose how to save</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cancel"></button>
+        </div>
+        <div class="modal-body">
+          <p>Choose which workbook the test list and next run should use.</p>
+          <div class="form-check mb-3">
+            <input class="form-check-input" type="radio" name="save_mode" id="saveOverwrite" value="overwrite" required>
+            <label class="form-check-label" for="saveOverwrite">
+              Update the environment-configured workbook and keep a timestamped backup.
+            </label>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="radio" name="save_mode" id="saveCopy" value="copy" required>
+            <label class="form-check-label" for="saveCopy">
+              Save a separate copy and use that copy for the test list and next run.
+            </label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save and return to tests</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</form>
+{% endblock %}
+{% block scripts %}
+<script>
+document.getElementById('workbookEditor').addEventListener('submit', () => {
+  const rows = [...document.querySelectorAll('.workbook-table tbody tr')];
+  const values = rows.map((row) => [...row.querySelectorAll('.workbook-cell')].map((cell) => cell.value));
+  document.getElementById('sheetData').value = JSON.stringify(values);
+});
+</script>
+{% endblock %}

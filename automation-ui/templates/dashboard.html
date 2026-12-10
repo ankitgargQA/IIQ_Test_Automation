@@ -2,17 +2,137 @@
 {% block page_title %}Executive dashboard{% endblock %}
 {% block page_subtitle %}Release-quality visibility across SailPoint automation runs{% endblock %}
 {% block content %}
-<section class="hero-panel mb-4"><div><span class="eyebrow">SAILPOINT QUALITY ENGINEERING</span><h2>Run confidently. Diagnose quickly.</h2><p>Select Excel-defined scenarios, execute existing Playwright tests, and retain evidence in one local control plane.</p></div><a href="{{ url_for('tests') }}" class="btn btn-light btn-lg"><i class="bi bi-play-fill"></i> Start execution</a></section>
+<section class="hero-panel mb-4">
+  <div>
+    <span class="eyebrow">SAILPOINT QUALITY ENGINEERING</span>
+    <h2>Run confidently. Diagnose quickly.</h2>
+    <p>Select Excel-defined scenarios, execute existing Playwright tests, and retain evidence in one local control plane.</p>
+  </div>
+  <a href="{{ url_for('tests') }}" class="btn btn-light btn-lg"><i class="bi bi-play-fill"></i> Start execution</a>
+</section>
+
 <div class="row g-3 mb-4">
   {% for label,value,icon,color in [('Total runs',summary.total,'activity','purple'),('Passed',summary.passed,'check-circle','green'),('Failed',summary.failed,'x-circle','red'),('Active',summary.running,'arrow-repeat','blue')] %}
-  <div class="col-6 col-xl-3"><div class="metric-card"><div class="metric-icon {{ color }}"><i class="bi bi-{{ icon }}"></i></div><div><span>{{ label }}</span><strong>{{ value }}</strong></div></div></div>
+  <div class="col-6 col-xl-3">
+    <div class="metric-card">
+      <div class="metric-icon {{ color }}"><i class="bi bi-{{ icon }}"></i></div>
+      <div><span>{{ label }}</span><strong>{{ value }}</strong></div>
+    </div>
+  </div>
   {% endfor %}
 </div>
+
+<div class="row g-3 mb-4 dashboard-chart-grid">
+  <div class="col-12 col-xl-4">
+    <section class="panel dashboard-chart-panel h-100" aria-labelledby="latestExecutionHeading">
+      <div class="panel-head">
+        <div><h3 id="latestExecutionHeading">Latest execution</h3><p>Run-level outcome across environments</p></div>
+        {% if chart_data.latest_execution %}
+        <a href="{{ url_for('execution_detail', execution_id=chart_data.latest_execution.id) }}" aria-label="Open latest execution details">#{{ chart_data.latest_execution.id }}</a>
+        {% endif %}
+      </div>
+      {% if chart_data.latest_execution %}
+      <div class="latest-result-prism result-{{ chart_data.latest_execution.status_class }}" role="status" aria-label="Latest execution status: {{ chart_data.latest_execution.status }}">
+        <span>{{ chart_data.latest_execution.environment_name }}</span>
+        <strong>{{ chart_data.latest_execution.status }}</strong>
+      </div>
+      <div class="latest-run-counts">
+        <div><span>Selected cases</span><strong>{{ chart_data.latest_execution.selected_count }}</strong></div>
+        <div><span>Executable in environment</span><strong>{{ chart_data.latest_execution.available_count }}</strong></div>
+      </div>
+      {% if chart_data.latest_execution.available_count %}
+      <div class="depth-chart-row">
+        <div class="depth-chart-label"><span>Latest run coverage</span><strong>{{ chart_data.latest_execution.selected_count }} / {{ chart_data.latest_execution.available_count }}</strong></div>
+        <div class="depth-bar-track" role="img" aria-label="{{ chart_data.latest_execution.selected_count }} of {{ chart_data.latest_execution.available_count }} executable cases selected">
+          <span class="depth-bar-fill" style="--bar-width: {{ chart_data.latest_execution.planned_percent }}%"></span>
+        </div>
+      </div>
+      {% else %}
+      <p class="chart-empty-note">No executable inventory has been imported for this environment yet.</p>
+      {% endif %}
+      <p class="chart-footnote">The status represents the overall run result; individual test outcomes are not stored.</p>
+      {% else %}
+      <div class="chart-empty-state">No executions recorded yet.</div>
+      {% endif %}
+    </section>
+  </div>
+
+  <div class="col-12 col-xl-4">
+    <section class="panel dashboard-chart-panel h-100" aria-labelledby="inventoryChartHeading">
+      <div class="panel-head">
+        <div><h3 id="inventoryChartHeading">Planned test inventory</h3><p>Executable cases by category · active environments</p></div>
+      </div>
+      {% if chart_data.inventory_by_category %}
+      <div class="depth-chart" role="list" aria-label="Executable test cases grouped by category">
+        {% for item in chart_data.inventory_by_category %}
+        <div class="depth-chart-row" role="listitem">
+          <div class="depth-chart-label"><span>{{ item.label }}</span><strong>{{ item.count }}</strong></div>
+          <div class="depth-bar-track" aria-hidden="true"><span class="depth-bar-fill" style="--bar-width: {{ item.percent }}%"></span></div>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="chart-empty-state">No executable test inventory is available. Open Test execution to load an environment workbook.</div>
+      {% endif %}
+    </section>
+  </div>
+
+  <div class="col-12 col-xl-4">
+    <section class="panel dashboard-chart-panel h-100" aria-labelledby="selectedCasesChartHeading">
+      <div class="panel-head">
+        <div><h3 id="selectedCasesChartHeading">Latest run · planned cases</h3><p>Selected cases by category</p></div>
+      </div>
+      {% if chart_data.latest_execution and chart_data.latest_execution.selected_by_category %}
+      <div class="depth-chart" role="list" aria-label="Cases selected in the latest execution grouped by category">
+        {% for item in chart_data.latest_execution.selected_by_category %}
+        <div class="depth-chart-row" role="listitem">
+          <div class="depth-chart-label"><span>{{ item.label }}</span><strong>{{ item.count }}</strong></div>
+          <div class="depth-bar-track" aria-hidden="true"><span class="depth-bar-fill" style="--bar-width: {{ item.percent }}%"></span></div>
+        </div>
+        {% endfor %}
+      </div>
+      {% elif chart_data.latest_execution %}
+      <div class="chart-empty-state">No cases were selected in the latest execution.</div>
+      {% else %}
+      <div class="chart-empty-state">Run an execution to see its planned cases here.</div>
+      {% endif %}
+    </section>
+  </div>
+</div>
+
 <div class="row g-4">
-  <div class="col-xl-8"><div class="panel"><div class="panel-head"><div><h3>Recent executions</h3><p>Latest activity across configured environments</p></div><a href="{{ url_for('executions') }}">View all</a></div>
-    <div class="table-responsive"><table class="table align-middle"><thead><tr><th>Run</th><th>Environment</th><th>Tests</th><th>Status</th><th>Duration</th></tr></thead><tbody>
-    {% for r in recent %}<tr><td><a href="{{ url_for('execution_detail', execution_id=r.id) }}">#{{ r.id }}</a><small>{{ r.started_at or '' }}</small></td><td>{{ r.environment_name }}</td><td>{{ r.selected_tests }}</td><td><span class="badge text-bg-{{ r.status|status_class }}">{{ r.status }}</span></td><td>{{ r.duration_seconds or '—' }}{% if r.duration_seconds %}s{% endif %}</td></tr>{% else %}<tr><td colspan="5" class="empty">No runs yet. Configure an environment and start an execution.</td></tr>{% endfor %}
-    </tbody></table></div></div></div>
-  <div class="col-xl-4"><div class="panel h-100"><div class="panel-head"><div><h3>Suite readiness</h3><p>Excel-backed inventory</p></div></div><div class="readiness"><div><span>Executable test cases</span><strong>{{ case_count }}</strong></div><div><span>Active environments</span><strong>{{ env_count }}</strong></div><div><span>Source workbook</span><strong class="small">SailPoint_Access_Request_Playwright_Tests.xlsx</strong></div></div></div></div>
+  <div class="col-xl-8">
+    <div class="panel">
+      <div class="panel-head"><div><h3>Recent executions</h3><p>Latest activity across configured environments</p></div><a href="{{ url_for('executions') }}">View all</a></div>
+      <div class="table-responsive">
+        <table class="table align-middle">
+          <thead><tr><th>Run</th><th>Environment</th><th>Tests</th><th>Status</th><th>Duration</th></tr></thead>
+          <tbody>
+            {% for r in recent %}
+            <tr>
+              <td><a href="{{ url_for('execution_detail', execution_id=r.id) }}">#{{ r.id }}</a><small>{{ r.started_at or '' }}</small></td>
+              <td>{{ r.environment_name }}</td>
+              <td>{{ r.selected_tests }}</td>
+              <td><span class="badge text-bg-{{ r.status|status_class }}">{{ r.status }}</span></td>
+              <td>{{ r.duration_seconds or '—' }}{% if r.duration_seconds %}s{% endif %}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="5" class="empty">No runs yet. Configure an environment and start an execution.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="col-xl-4">
+    <div class="panel h-100">
+      <div class="panel-head"><div><h3>Suite readiness</h3><p>Excel-backed inventory</p></div></div>
+      <div class="readiness">
+        <div><span>Executable test cases</span><strong>{{ case_count }}</strong></div>
+        <div><span>Active environments</span><strong>{{ env_count }}</strong></div>
+        <div><span>Source workbook</span><strong class="small">SailPoint_Access_Request_Playwright_Tests.xlsx</strong></div>
+      </div>
+    </div>
+  </div>
 </div>
 {% endblock %}

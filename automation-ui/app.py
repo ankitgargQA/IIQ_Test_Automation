@@ -13,23 +13,28 @@ import sqlite3
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from zipfile import BadZipFile
 
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_from_directory, url_for, session, g
 from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 from werkzeug.security import generate_password_hash, check_password_hash
+from workbook_data import (
+    WorkbookError,
+    read_workbook_sheet,
+    resolve_environment_workbook,
+    save_workbook_edits,
+    validate_workbook_path,
+    workbook_sheet_names,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 PLAYWRIGHT_DIR = BASE_DIR.parent / "playwright"
 
 DB_PATH = BASE_DIR / "portal.db"
-WORKBOOK_PATH = (
-    BASE_DIR.parent
-    / "playwright"
-    / "testdata"
-    / "SailPoint_Access_Request_Playwright_Tests.xlsx"
-)
 REPORTS_DIR = BASE_DIR / "reports"
 LOGS_DIR = BASE_DIR / "logs"
 
@@ -58,11 +63,16 @@ def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def get_db() -> sqlite3.Connection:
+@contextmanager
+def get_db():
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
@@ -72,7 +82,8 @@ def init_db() -> None:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(executions)")}
         if "requested_by" not in cols:
             conn.execute("ALTER TABLE executions ADD COLUMN requested_by TEXT DEFAULT 'Local user'")
-    import_workbook()
+        if "workbook_path" not in cols:
+            conn.execute("ALTER TABLE executions ADD COLUMN workbook_path TEXT")
 
 
 # Authentication and request protection
@@ -200,21 +211,18 @@ def clean(value) -> str:
     return "" if value is None else str(value).strip()
 
 
-def import_workbook() -> int:
-    if not WORKBOOK_PATH.exists():
-        raise FileNotFoundError(
-            f"Excel workbook not found: {WORKBOOK_PATH}"
-        )
-
-    wb = load_workbook(
-        WORKBOOK_PATH,
-        read_only=True,
-        data_only=True,
-    )
+def import_workbook(environment_id: int, workbook_path: Path, sheet_name: str) -> int:
+    if not workbook_path.is_file():
+        raise WorkbookError(f"Excel workbook not found: {workbook_path}")
 
     try:
-        sheet_name = "Test Cases_P1"
+        wb = load_workbook(workbook_path, read_only=True, data_only=True)
+    except (BadZipFile, InvalidFileException, OSError) as exc:
+        raise WorkbookError(
+            f"Unable to read Excel workbook {workbook_path}: {exc}"
+        ) from exc
 
+    try:
         if sheet_name not in wb.sheetnames:
             raise RuntimeError(
                 f'Missing worksheet "{sheet_name}"'
@@ -230,6 +238,7 @@ def import_workbook() -> int:
         ]
 
         count = 0
+        imported_ids = []
 
         with get_db() as conn:
             for values in ws.iter_rows(
@@ -245,8 +254,9 @@ def import_workbook() -> int:
 
                 conn.execute(
                     """
-                    INSERT INTO test_cases
+                    INSERT INTO environment_test_cases
                     (
+                        environment_id,
                         tc_id,
                         category,
                         scenario,
@@ -258,9 +268,8 @@ def import_workbook() -> int:
                         excel_status,
                         imported_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-
-                    ON CONFLICT(tc_id) DO UPDATE SET
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(environment_id, tc_id) DO UPDATE SET
                         category=excluded.category,
                         scenario=excluded.scenario,
                         dataset_ref=excluded.dataset_ref,
@@ -272,6 +281,7 @@ def import_workbook() -> int:
                         imported_at=excluded.imported_at
                     """,
                     (
+                        environment_id,
                         tc_id,
                         clean(row.get("Category")),
                         clean(row.get("Scenario")),
@@ -285,7 +295,19 @@ def import_workbook() -> int:
                     ),
                 )
 
+                imported_ids.append(tc_id)
                 count += 1
+            if imported_ids:
+                placeholders = ",".join("?" for _ in imported_ids)
+                conn.execute(
+                    f"DELETE FROM environment_test_cases WHERE environment_id=? AND tc_id NOT IN ({placeholders})",
+                    [environment_id, *imported_ids],
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM environment_test_cases WHERE environment_id=?",
+                    (environment_id,),
+                )
 
         return count
 
@@ -303,6 +325,38 @@ def query_one(sql: str, params=()):
         return conn.execute(sql, params).fetchone()
 
 
+def active_environments():
+    return query_all(
+        "SELECT * FROM environments WHERE active=1 AND deleted_at IS NULL ORDER BY name"
+    )
+
+
+def selected_environment(environment_id: int | None):
+    environments = active_environments()
+    if environment_id is None:
+        return environments[0] if environments else None
+    return next((env for env in environments if env["id"] == environment_id), None)
+
+
+def configured_environment_workbook(environment):
+    return resolve_environment_workbook(
+        PLAYWRIGHT_DIR, environment["test_env"]
+    )
+
+
+def environment_workbook(environment):
+    workbook_path, sheet_name = configured_environment_workbook(environment)
+    overrides = session.get("workbook_overrides", {})
+    override = overrides.get(str(environment["id"]))
+    if override:
+        workbook_path = validate_workbook_path(
+            PLAYWRIGHT_DIR, PLAYWRIGHT_DIR / "testdata" / override
+        )
+        if not workbook_path.is_file():
+            raise WorkbookError(f"Saved workbook copy not found: {workbook_path}")
+    return workbook_path, sheet_name
+
+
 def execution_summary():
     rows = query_all("SELECT status, COUNT(*) AS count FROM executions GROUP BY status")
     counts = {r["status"]: r["count"] for r in rows}
@@ -311,6 +365,117 @@ def execution_summary():
         "passed": counts.get("Passed", 0),
         "failed": counts.get("Failed", 0),
         "running": counts.get("Running", 0) + counts.get("Queued", 0),
+    }
+
+
+def _dashboard_chart_rows(counts: dict[str, int]) -> list[dict[str, int | str]]:
+    maximum = max(counts.values(), default=0)
+    return [
+        {
+            "label": label,
+            "count": count,
+            "percent": max(6, round(count * 100 / maximum)) if maximum else 0,
+        }
+        for label, count in sorted(counts.items(), key=lambda item: item[0].casefold())
+    ]
+
+
+def dashboard_chart_data():
+    inventory_rows = query_all(
+        """
+        SELECT COALESCE(NULLIF(TRIM(tc.category), ''), 'Uncategorized') AS category,
+               COUNT(DISTINCT tc.tc_id) AS case_count
+        FROM environment_test_cases tc
+        JOIN environments env ON env.id=tc.environment_id
+        WHERE tc.enabled=1 AND env.active=1 AND env.deleted_at IS NULL
+        GROUP BY category
+        ORDER BY category COLLATE NOCASE
+        """
+    )
+    inventory_counts = {
+        row["category"]: row["case_count"] for row in inventory_rows
+    }
+
+    latest_row = query_one(
+        """
+        SELECT e.id, e.status, e.selected_tests, e.started_at,
+               env.id AS environment_id, env.name AS environment_name
+        FROM executions e
+        JOIN environments env ON env.id=e.environment_id
+        ORDER BY e.id DESC
+        LIMIT 1
+        """
+    )
+    latest_execution = None
+    if latest_row:
+        try:
+            selected_tests = json.loads(latest_row["selected_tests"])
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise RuntimeError(
+                f"Execution #{latest_row['id']} has invalid selected test data."
+            ) from exc
+        if not isinstance(selected_tests, list) or any(
+            not isinstance(test_id, str) for test_id in selected_tests
+        ):
+            raise RuntimeError(
+                f"Execution #{latest_row['id']} has invalid selected test data."
+            )
+        selected_tests = sorted(set(selected_tests))
+        selected_counts: dict[str, int] = {}
+        matched_ids = set()
+        if selected_tests:
+            placeholders = ",".join("?" for _ in selected_tests)
+            selected_rows = query_all(
+                f"""
+                SELECT tc_id, COALESCE(NULLIF(TRIM(category), ''), 'Uncategorized') AS category
+                FROM environment_test_cases
+                WHERE environment_id=? AND tc_id IN ({placeholders})
+                """,
+                [latest_row["environment_id"], *selected_tests],
+            )
+            for row in selected_rows:
+                matched_ids.add(row["tc_id"])
+                selected_counts[row["category"]] = (
+                    selected_counts.get(row["category"], 0) + 1
+                )
+        missing_count = len(set(selected_tests) - matched_ids)
+        if missing_count:
+            selected_counts["Uncategorized"] = (
+                selected_counts.get("Uncategorized", 0) + missing_count
+            )
+
+        available_count = query_one(
+            """
+            SELECT COUNT(*) AS case_count
+            FROM environment_test_cases
+            WHERE environment_id=? AND enabled=1
+            """,
+            (latest_row["environment_id"],),
+        )["case_count"]
+        latest_execution = {
+            "id": latest_row["id"],
+            "status": latest_row["status"],
+            "status_class": {
+                "Passed": "passed",
+                "Failed": "failed",
+                "Running": "running",
+                "Queued": "queued",
+            }.get(latest_row["status"], "unknown"),
+            "started_at": latest_row["started_at"],
+            "environment_name": latest_row["environment_name"],
+            "selected_count": len(selected_tests),
+            "available_count": available_count,
+            "planned_percent": (
+                min(100, round(len(selected_tests) * 100 / available_count))
+                if available_count
+                else 0
+            ),
+            "selected_by_category": _dashboard_chart_rows(selected_counts),
+        }
+
+    return {
+        "latest_execution": latest_execution,
+        "inventory_by_category": _dashboard_chart_rows(inventory_counts),
     }
 
 
@@ -324,20 +489,54 @@ def dashboard():
         ORDER BY e.id DESC LIMIT 8
         """
     )
-    cases = query_one("SELECT COUNT(*) AS count FROM test_cases WHERE enabled=1")["count"]
-    envs = query_one("SELECT COUNT(*) AS count FROM environments WHERE active=1")["count"]
-    return render_template("dashboard.html", summary=summary, recent=recent, case_count=cases, env_count=envs)
+    cases = query_one(
+        """
+        SELECT COUNT(DISTINCT tc.tc_id) AS count
+        FROM environment_test_cases tc
+        JOIN environments env ON env.id=tc.environment_id
+        WHERE tc.enabled=1 AND env.active=1 AND env.deleted_at IS NULL
+        """
+    )["count"]
+    envs = query_one(
+        "SELECT COUNT(*) AS count FROM environments WHERE active=1 AND deleted_at IS NULL"
+    )["count"]
+    chart_data = dashboard_chart_data()
+    return render_template(
+        "dashboard.html",
+        summary=summary,
+        recent=recent,
+        case_count=cases,
+        env_count=envs,
+        chart_data=chart_data,
+    )
 
 
 @app.route("/tests")
 def tests():
-    # Reload the lates saved test cases from excel
-    import_workbook()
-
+    environments = active_environments()
+    environment_id = request.args.get("environment_id", type=int)
+    environment = selected_environment(environment_id)
+    workbook_name = None
+    inventory_loaded = False
+    if environment_id is not None and environment is None:
+        flash("Select a valid active environment.", "danger")
+    if environment:
+        try:
+            workbook_path, sheet_name = environment_workbook(environment)
+            import_workbook(environment["id"], workbook_path, sheet_name)
+            workbook_name = workbook_path.name
+            inventory_loaded = True
+        except (WorkbookError, OSError, RuntimeError) as exc:
+            flash(f"Unable to load test data: {exc}", "danger")
     q = request.args.get("q", "").strip()
     category = request.args.get("category", "").strip()
-    sql = "SELECT * FROM test_cases WHERE enabled=1"
+    sql = "SELECT * FROM environment_test_cases WHERE enabled=1"
     params = []
+    if environment and inventory_loaded:
+        sql += " AND environment_id=?"
+        params.append(environment["id"])
+    else:
+        sql += " AND 1=0"
     if q:
         sql += " AND (tc_id LIKE ? OR scenario LIKE ? OR tags LIKE ?)"
         term = f"%{q}%"
@@ -347,17 +546,116 @@ def tests():
         params.append(category)
     sql += " ORDER BY category, tc_id"
     rows = query_all(sql, params)
-    categories = query_all("SELECT DISTINCT category FROM test_cases WHERE category<>'' ORDER BY category")
-    environments = query_all(
-    "SELECT * FROM environments WHERE active=1 AND deleted_at IS NULL ORDER BY name")
-    return render_template("tests.html", tests=rows, categories=categories, environments=environments, q=q, category=category)
+    categories = query_all(
+        "SELECT DISTINCT category FROM environment_test_cases WHERE environment_id=? AND category<>'' ORDER BY category",
+        (environment["id"],),
+    ) if environment and inventory_loaded else []
+    return render_template(
+        "tests.html",
+        tests=rows,
+        categories=categories,
+        environments=environments,
+        environment=environment,
+        workbook_name=workbook_name,
+        sheet_name=sheet_name if inventory_loaded else None,
+        q=q,
+        category=category,
+    )
+
+
+@app.get("/test-data")
+def edit_test_data():
+    environment_id = request.args.get("environment_id", type=int)
+    environment = selected_environment(environment_id)
+    if not environment:
+        flash("Configure and select an active environment first.", "warning")
+        return redirect(url_for("tests"))
+    try:
+        workbook_path, default_sheet = configured_environment_workbook(environment)
+        sheet_names = workbook_sheet_names(workbook_path)
+        sheet_name = request.args.get("sheet", default_sheet)
+        if sheet_name not in sheet_names:
+            flash(f'Worksheet "{sheet_name}" does not exist in this workbook.', "danger")
+            sheet_name = default_sheet if default_sheet in sheet_names else sheet_names[0]
+        rows = read_workbook_sheet(workbook_path, sheet_name)
+    except (WorkbookError, OSError, RuntimeError) as exc:
+        flash(f"Unable to open test data: {exc}", "danger")
+        return redirect(url_for("tests", environment_id=environment["id"]))
+    return render_template(
+        "test_data.html",
+        environment=environment,
+        environments=active_environments(),
+        workbook_name=workbook_path.name,
+        sheet_names=sheet_names,
+        sheet_name=sheet_name,
+        rows=rows,
+    )
+
+
+@app.post("/test-data/save")
+def save_test_data():
+    environment_id = request.form.get("environment_id", type=int)
+    environment = selected_environment(environment_id)
+    if not environment:
+        flash("Select a valid active environment.", "danger")
+        return redirect(url_for("tests"))
+
+    sheet_name = request.form.get("sheet_name", "")
+    save_mode = request.form.get("save_mode", "")
+    try:
+        workbook_path, _ = configured_environment_workbook(environment)
+        raw_data = request.form.get("sheet_data", "")
+        edits = json.loads(raw_data)
+        if not isinstance(edits, list) or any(
+            not isinstance(row, list)
+            or any(not isinstance(value, str) for value in row)
+            for row in edits
+        ):
+            raise WorkbookError("Worksheet edits have an invalid format.")
+        destination, backup = save_workbook_edits(
+            PLAYWRIGHT_DIR, workbook_path, sheet_name, edits, save_mode
+        )
+        overrides = dict(session.get("workbook_overrides", {}))
+        if save_mode == "copy":
+            relative_path = destination.relative_to(
+                (PLAYWRIGHT_DIR / "testdata").resolve()
+            )
+            overrides[str(environment["id"])] = str(relative_path)
+            session["workbook_overrides"] = overrides
+            flash(
+                f"Saved {destination.name}. This copy is now selected for the test list and next run.",
+                "success",
+            )
+        else:
+            overrides.pop(str(environment["id"]), None)
+            session["workbook_overrides"] = overrides
+            flash(
+                f"Saved {destination.name}."
+                + (f" Backup: {backup.name}." if backup else ""),
+                "success",
+            )
+    except (WorkbookError, OSError, RuntimeError, json.JSONDecodeError) as exc:
+        flash(f"Unable to save test data: {exc}", "danger")
+        return redirect(
+            url_for("edit_test_data", environment_id=environment["id"], sheet=sheet_name)
+        )
+    return redirect(url_for("tests", environment_id=environment["id"]))
 
 
 @app.post("/tests/import")
 def import_tests():
-    count = import_workbook()
-    flash(f"Imported {count} test cases from the Excel workbook.", "success")
-    return redirect(url_for("tests"))
+    environment_id = request.form.get("environment_id", type=int)
+    environment = selected_environment(environment_id)
+    if not environment:
+        flash("Select a valid active environment.", "danger")
+        return redirect(url_for("tests"))
+    try:
+        workbook_path, sheet_name = environment_workbook(environment)
+        count = import_workbook(environment["id"], workbook_path, sheet_name)
+        flash(f"Imported {count} test cases from {workbook_path.name}.", "success")
+    except (WorkbookError, OSError, RuntimeError) as exc:
+        flash(f"Unable to refresh test data: {exc}", "danger")
+    return redirect(url_for("tests", environment_id=environment["id"]))
 
 
 @app.post("/execute")
@@ -366,22 +664,35 @@ def execute():
     environment_id = request.form.get("environment_id", type=int)
     if not selected:
         flash("Select at least one test case.", "warning")
-        return redirect(url_for("tests"))
-    env = query_one("SELECT * FROM environments WHERE id=? AND active=1 AND deleted_at IS NULL", (environment_id,))
+        return redirect(url_for("tests", environment_id=environment_id))
+    env = selected_environment(environment_id)
     if not env:
         flash("Select a valid active environment.", "danger")
         return redirect(url_for("tests"))
+    environment_id = env["id"]
+    try:
+        workbook_path, _ = environment_workbook(env)
+    except (WorkbookError, OSError) as exc:
+        flash(f"Unable to use test data: {exc}", "danger")
+        return redirect(url_for("tests", environment_id=env["id"]))
     valid_rows = query_all(
-        f"SELECT tc_id FROM test_cases WHERE enabled=1 AND tc_id IN ({','.join('?' for _ in selected)})",
-        selected,
+        f"SELECT tc_id FROM environment_test_cases WHERE enabled=1 AND environment_id=? AND tc_id IN ({','.join('?' for _ in selected)})",
+        [environment_id, *selected],
     )
     valid = sorted(r["tc_id"] for r in valid_rows)
     if valid != selected:
         abort(400, "One or more selected test IDs are invalid")
     with get_db() as conn:
         cur = conn.execute(
-            "INSERT INTO executions (environment_id,status,selected_tests,started_at,requested_by) VALUES (?,?,?,?,?)",
-            (environment_id, "Queued", json.dumps(valid), now_iso(), g.user["username"]),
+            "INSERT INTO executions (environment_id,status,selected_tests,started_at,requested_by,workbook_path) VALUES (?,?,?,?,?,?)",
+            (
+                environment_id,
+                "Queued",
+                json.dumps(valid),
+                now_iso(),
+                g.user["username"],
+                str(workbook_path.relative_to(PLAYWRIGHT_DIR.resolve())),
+            ),
         )
         execution_id = cur.lastrowid
         conn.executemany(
@@ -490,6 +801,21 @@ def run_execution(execution_id: int) -> None:
         try:
             with open(log_path, "w", encoding="utf-8", errors="replace") as log:
                 log.write(f"Execution {execution_id}\nCommand: {display_command}\nProject: {project_path}\n\n")
+                log.flush()
+                if row["workbook_path"]:
+                    test_data_file = validate_workbook_path(
+                        project_path, project_path / row["workbook_path"]
+                    )
+                    if not test_data_file.is_file():
+                        raise WorkbookError(
+                            f"Selected workbook no longer exists: {test_data_file}"
+                        )
+                else:
+                    test_data_file, _ = resolve_environment_workbook(
+                        project_path, row["test_env"]
+                    )
+                run_env["TESTDATA_FILE"] = str(test_data_file)
+                log.write(f"Test data: {test_data_file}\n\n")
                 log.flush()
                 # Use the full path to npx.cmd and pass arguments safely.
                 # Execute Node.js directly to avoid Windows CMD quoting issues.

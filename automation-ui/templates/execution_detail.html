@@ -73,7 +73,7 @@ Execution #{{ execution.id }}
 
         <div>
             <h3>Selected tests</h3>
-            <p>Execution-level status</p>
+            <p>Execution-level status · Test data workbook: {{ execution.workbook_path or 'environment default' }}</p>
         </div>
 
         {% if report_available %}

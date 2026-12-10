@@ -8,3 +8,5 @@ node_modules/
 /playwright/.auth/
 /playwright/.github/
 /playwright/.vscode/
+/playwright/reports/
+playwright/.auth/
